@@ -25,4 +25,14 @@ jobs:
       - run: bun run lint
       - run: bun run test:unit
       - run: bun run typecheck:content
-      - run: bun run build:all
+      - name: Install browser test prerequisites
+        run: |
+          bunx agent-browser install
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+      - name: Build extension and test browser downloads
+        env:
+          E2E_NO_SANDBOX: '1'
+        run: bun run test:browser

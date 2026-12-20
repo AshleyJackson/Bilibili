@@ -43,6 +43,19 @@ export const VideoDataSchema = z.object({
 export type VideoData = z.infer<typeof VideoDataSchema>;
 export type VideoPageData = z.infer<typeof VideoPageDataSchema>;
 
+export const BangumiHydrateDataSchema = z.object({
+	result: z.object({
+		arc: z.object({ cid: z.number() }),
+		supplement: z.object({
+			ogv_episode_info: z.object({
+				episode_id: z.number(),
+				index_title: z.string().nullish(),
+				long_title: z.string().nullish()
+			})
+		})
+	})
+});
+
 export const DashStreamSchema = z.object({
 	id: z.number(),
 	base_url: z.string().optional(),

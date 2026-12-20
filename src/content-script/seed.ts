@@ -106,6 +106,9 @@ function relayStreamFetch(pagePort: MessagePort, url: string): void {
 }
 
 (function (win: Window) {
+	const doc = win.document;
+	const script = doc.createElement('script');
+	if (!(script instanceof HTMLScriptElement)) return;
 	const ns = '[bilibili downloader]';
 
 	win.addEventListener('message', (event: MessageEvent<unknown>) => {
@@ -156,15 +159,12 @@ function relayStreamFetch(pagePort: MessagePort, url: string): void {
 		return;
 	}
 
-	const doc = win.document;
-
 	// Inject z-index fix style
 	const style = doc.createElement('style');
 	style.textContent = `[class*="fullscreen"] #${HOST_ELEMENT_ID},[class*="webscreen-fix"] #${HOST_ELEMENT_ID} {z-index: 9!important;}`;
 	(doc.head || doc.documentElement).appendChild(style);
 
 	// Inject main script into page context
-	const script = doc.createElement('script');
 	script.id = CONTENT_SCRIPT_ELEMENT_ID;
 	script.type = 'module';
 

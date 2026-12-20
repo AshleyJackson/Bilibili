@@ -129,16 +129,15 @@ function findShareItem(): Element | null {
 	);
 }
 
-/** The button was dropped by a re-render, or is floating while a toolbar now exists. */
 function buttonNeedsRestore(): boolean {
-	if (!btnEl) return false;
-	if (!btnEl.isConnected) return true;
+	if (!document.body) return false;
+	if (!btnEl?.isConnected) return true;
 	return placement === 'top-end' && findShareItem() !== null;
 }
 
 function restoreButton(): void {
 	restoreQueued = false;
-	if (!buttonNeedsRestore()) return;
+	if (!observer || !buttonNeedsRestore()) return;
 	logInfo(MODULE, 'download button missing or misplaced, restoring');
 	ensureButton();
 }
@@ -154,12 +153,14 @@ function watchButton(): void {
 		restoreQueued = true;
 		schedule(restoreButton);
 	});
-	observer.observe(document.body, { childList: true, subtree: true });
+	// The body may not exist yet, or may be replaced during navigation.
+	observer.observe(document, { childList: true, subtree: true });
 }
 
 /** Inject the download button, or move it back into a re-rendered toolbar. */
-function ensureButton(): HTMLElement {
-	if (btnEl && !buttonNeedsRestore()) return btnEl;
+function ensureButton(): void {
+	watchButton();
+	if (!buttonNeedsRestore()) return;
 	btnEl?.remove();
 	cleanupOldHost();
 
@@ -181,8 +182,6 @@ function ensureButton(): HTMLElement {
 	updateButtonLabel();
 	// An open popup is anchored to the old, detached button; re-anchor it.
 	if (popupController.isOpen()) popupController.open(btnEl, placement);
-	watchButton();
-	return btnEl;
 }
 
 /**

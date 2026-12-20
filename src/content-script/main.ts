@@ -1,7 +1,7 @@
 /// <reference types="chrome" />
 
 import { FETCH_DEFAULTS, QUALITY_LABELS } from '$lib/constants';
-import { ErrorCode } from '$lib/schemas';
+import { BangumiHydrateDataSchema, ErrorCode } from '$lib/schemas';
 import type { DashData, DurlSegment } from '$lib/schemas';
 import {
 	waitForElement,
@@ -393,42 +393,36 @@ async function processBangumiPage(videoInfo?: BangumiVideoInfo | null): Promise<
 		return;
 	}
 
-	let episodes: Array<{ ep_id: number; title?: string; titleFormat?: string; long_title?: string; share_copy?: string }> = [];
-	let episodeInfo: { episode_id: number; index_title: string; long_title: string } | null = null;
-	let mediaTitle = '';
+	let epId = videoInfo?.ep_id;
+	let cid = videoInfo?.cid;
+	let mediaTitle: string;
+	let episodeTitle: string | undefined;
+	let longTitle: string | undefined;
 
 	if (isNext2025) {
-		const data = state.data as {
-			result: { supplement: { ogv_episode_info: { episode_id: number; index_title: string; long_title: string } } };
-		};
-		episodeInfo = data.result.supplement.ogv_episode_info;
 		mediaTitle = document.title.split('-')?.[0]?.trim() ?? '';
-		logInfo(MODULE, 'next2025 episode info', { episodeId: episodeInfo?.episode_id, mediaTitle });
+		const parsed = BangumiHydrateDataSchema.safeParse(state.data);
+		if (parsed.success) {
+			const { arc, supplement } = parsed.data.result;
+			const episode = supplement.ogv_episode_info;
+			epId = episode.episode_id;
+			cid = arc.cid;
+			episodeTitle = episode.index_title ?? '';
+			longTitle = episode.long_title ?? '';
+		}
 	} else {
 		const data = state.data as {
 			seasonInfo: { mediaInfo: { title: string; episodes: Array<{ ep_id: number; title?: string; titleFormat?: string; long_title?: string }> } };
 		};
-		episodes = data.seasonInfo.mediaInfo.episodes;
-		mediaTitle = data.seasonInfo.mediaInfo.title;
+		const { title, episodes } = data.seasonInfo.mediaInfo;
+		const episode = episodes.find((ep) => epId === ep.ep_id);
+		mediaTitle = title;
+		episodeTitle = episode?.titleFormat || episode?.title;
+		longTitle = episode?.long_title;
 		logInfo(MODULE, 'next format season info', { mediaTitle, episodeCount: episodes.length });
 	}
 
-	const epId = videoInfo?.ep_id ?? episodeInfo?.episode_id;
-	const currentEp = isNext2025
-		? { ...episodeInfo!, titleFormat: episodeInfo!.index_title, long_title: episodeInfo!.long_title }
-		: episodes.find((ep) => epId === ep.ep_id);
-
-	logInfo(MODULE, 'bangumi episode', { epId, quality: QUALITY_LABELS[quality] ?? quality });
-
-	// Determine the cid to use. Prefer the intercepted XHR info, then the page state.
-	let cid: number | undefined = videoInfo?.cid;
-	if (cid === undefined && isNext2025) {
-		const nextData = state.data as {
-			result: { arc: { cid: number }; video_info: { dash?: DashData; durl?: DurlSegment[] } };
-		};
-		cid = nextData.result.arc.cid;
-		logInfo(MODULE, 'cid from next2025 arc', { cid });
-	}
+	logInfo(MODULE, 'bangumi episode', { epId, cid, quality: QUALITY_LABELS[quality] ?? quality });
 
 	// Use the existing play URL data from the intercepted request if available; otherwise fetch fresh.
 	let result: PlayUrlResult;
@@ -447,9 +441,7 @@ async function processBangumiPage(videoInfo?: BangumiVideoInfo | null): Promise<
 	}
 
 	if (result.dash || result.durl) {
-		const title = isNext2025
-			? `${mediaTitle}_${episodeInfo!.index_title}_${episodeInfo!.long_title}`
-			: `${mediaTitle}_${currentEp?.titleFormat || (currentEp as { title?: string } | undefined)?.title || ''}_${currentEp?.long_title || ''}`;
+		const title = `${mediaTitle}_${episodeTitle ?? ''}_${longTitle ?? ''}`;
 		logInfo(MODULE, 'bangumi download info ready', { title, quality: result.qualityDescription });
 
 		showDownloadInfo({
