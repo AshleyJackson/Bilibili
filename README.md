@@ -81,6 +81,20 @@ bun run test:unit   # vitest unit tests
 
 Tests live alongside their modules in `src/lib/*.test.ts`. The WBI signing module (`src/lib/wbi.test.ts`) verifies the documented Bilibili mixin-key and `w_rid` test vectors.
 
+### Browser download tests
+
+Install FFmpeg (with the `libx264` and AAC encoders) on your `PATH`, then run:
+
+```bash
+bun install --frozen-lockfile
+bunx agent-browser install  # one-time Chrome for Testing setup
+bun run test:browser
+```
+
+The suite builds the extension, opens its popup in a fresh Chrome session, and checks the files Chrome saves. It compares direct MP4 and separate audio/video downloads byte for byte, decodes the merged MP4 and checks both tracks against the originals, and retries a failed download from the popup. Test media is generated locally. The page and CDN responses are fixtures; no Bilibili account, live video, or API credentials are used.
+
+The PR quality check runs the same command. Chrome uses its sandbox by default. On an isolated test runner without a usable Chrome sandbox, set `E2E_NO_SANDBOX=1` for this command only. The suite blocks external traffic and removes its temporary downloads after each run.
+
 ## Architecture
 
 | Path                         | Purpose                                                                          |
