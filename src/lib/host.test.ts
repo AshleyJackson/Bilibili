@@ -80,6 +80,37 @@ describe('host', () => {
 		expect(btn.style.position).toBe('fixed');
 	});
 
+	it('waits for the body and opens the latest info without another refresh', async () => {
+		const body = document.body;
+		body.remove();
+		try {
+			showDownloadInfo(info);
+			showDownloadInfo({ ...info, title: 'Latest episode' });
+			expect(document.getElementById(DOWNLOAD_BTN_ID)).toBeNull();
+		} finally {
+			document.documentElement.append(body);
+		}
+
+		await vi.waitFor(() => expect(document.querySelectorAll(`#${DOWNLOAD_BTN_ID}`)).toHaveLength(1));
+		const btn = document.getElementById(DOWNLOAD_BTN_ID)!;
+		expect(btn.parentElement).toBe(body);
+		btn.click();
+		expect(shadow().querySelector('#bh-title')?.textContent).toBe('Latest episode');
+	});
+
+	it('does not insert a deferred button after cleanup', async () => {
+		const body = document.body;
+		body.remove();
+		try {
+			showDownloadInfo(info);
+			cleanup();
+		} finally {
+			document.documentElement.append(body);
+		}
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		expect(document.getElementById(DOWNLOAD_BTN_ID)).toBeNull();
+	});
+
 	it('restores the button after a toolbar re-render without new video data', async () => {
 		toolbar();
 		showDownloadInfo(info);

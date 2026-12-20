@@ -5,6 +5,28 @@ var CONTENT_SCRIPT_ELEMENT_ID = "bilibili-helper-ext-content-script";
 //#region src/lib/sentry-reporting.ts
 var SENTRY_ERROR_MESSAGE_TYPE = "bilibili-helper:sentry-error";
 var CONTENT_SCRIPT_ERROR_EVENT = "bilibili-helper:sentry-page-error";
+var sentryBreadcrumbMessageSet = /* @__PURE__ */ new Set([
+	"FFmpeg merge started",
+	"FFmpeg ready",
+	"Reading audio data",
+	"Audio data read",
+	"Reading video data",
+	"Video data read",
+	"FFmpeg inputs written",
+	"FFmpeg command started",
+	"FFmpeg command completed",
+	"Reading merged output",
+	"Merged output read"
+]);
+var pendingSentryBreadcrumbs = [];
+function takeSentryBreadcrumbs() {
+	return pendingSentryBreadcrumbs.splice(0, pendingSentryBreadcrumbs.length);
+}
+function isSentryErrorBreadcrumb(value) {
+	if (!value || typeof value !== "object") return false;
+	const breadcrumb = value;
+	return breadcrumb.category === "ffmpeg" && typeof breadcrumb.message === "string" && sentryBreadcrumbMessageSet.has(breadcrumb.message) && typeof breadcrumb.timestamp === "number" && Number.isFinite(breadcrumb.timestamp);
+}
 var MAX_NAME_LENGTH = 100;
 var MAX_MESSAGE_LENGTH = 2e3;
 var MAX_STACK_LENGTH = 12e3;
@@ -30,11 +52,13 @@ function serializeSentryError(error) {
 	};
 }
 function createSentryErrorMessage(error, source, module) {
+	const breadcrumbs = source === "content-script" ? takeSentryBreadcrumbs() : [];
 	return {
 		type: SENTRY_ERROR_MESSAGE_TYPE,
 		source,
 		...module && MODULE_PATTERN.test(module) ? { module } : {},
-		error: serializeSentryError(error)
+		error: serializeSentryError(error),
+		...breadcrumbs.length > 0 ? { breadcrumbs } : {}
 	};
 }
 function isSentryErrorMessage(value) {
@@ -42,6 +66,7 @@ function isSentryErrorMessage(value) {
 	const message = value;
 	if (message.type !== "bilibili-helper:sentry-error" || message.source !== "content-script" && message.source !== "extension-popup") return false;
 	if (message.module !== void 0 && (typeof message.module !== "string" || !MODULE_PATTERN.test(message.module))) return false;
+	if (message.breadcrumbs !== void 0 && (!Array.isArray(message.breadcrumbs) || message.breadcrumbs.length > 20 || !message.breadcrumbs.every(isSentryErrorBreadcrumb))) return false;
 	const error = message.error;
 	if (!error || typeof error !== "object") return false;
 	const serialized = error;
@@ -194,6 +219,9 @@ function relayStreamFetch(pagePort, url) {
 	});
 }
 (function(win) {
+	const doc = win.document;
+	const script = doc.createElement("script");
+	if (!(script instanceof HTMLScriptElement)) return;
 	const ns = "[bilibili downloader]";
 	win.addEventListener("message", (event) => {
 		if (event.source !== win || event.origin !== win.location.origin || !isPageStreamFetchRequest(event.data) || event.ports.length !== 1) return;
@@ -227,11 +255,9 @@ function relayStreamFetch(pagePort, url) {
 		win.location.replace(win.location.href.replace("/s/", "/"));
 		return;
 	}
-	const doc = win.document;
 	const style = doc.createElement("style");
 	style.textContent = `[class*="fullscreen"] #${HOST_ELEMENT_ID},[class*="webscreen-fix"] #${HOST_ELEMENT_ID} {z-index: 9!important;}`;
 	(doc.head || doc.documentElement).appendChild(style);
-	const script = doc.createElement("script");
 	script.id = CONTENT_SCRIPT_ELEMENT_ID;
 	script.type = "module";
 	const { name, version } = chrome.runtime.getManifest();

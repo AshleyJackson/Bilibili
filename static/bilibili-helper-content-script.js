@@ -4022,11 +4022,14 @@ object({
 	})),
 	videoData: VideoPageDataSchema
 });
-function parseVideoPageData(data) {
-	const state = data;
-	const result = VideoPageDataSchema.safeParse(state?.videoData);
-	return result.success ? result.data : null;
-}
+var BangumiHydrateDataSchema = object({ result: object({
+	arc: object({ cid: number() }),
+	supplement: object({ ogv_episode_info: object({
+		episode_id: number(),
+		index_title: string().nullish(),
+		long_title: string().nullish()
+	}) })
+}) });
 var DashStreamSchema = object({
 	id: number(),
 	base_url: string().optional(),
@@ -4467,6 +4470,32 @@ var FFFSType;
 //#region src/lib/sentry-reporting.ts
 var SENTRY_ERROR_MESSAGE_TYPE = "bilibili-helper:sentry-error";
 var CONTENT_SCRIPT_ERROR_EVENT = "bilibili-helper:sentry-page-error";
+var sentryBreadcrumbMessageSet = /* @__PURE__ */ new Set([
+	"FFmpeg merge started",
+	"FFmpeg ready",
+	"Reading audio data",
+	"Audio data read",
+	"Reading video data",
+	"Video data read",
+	"FFmpeg inputs written",
+	"FFmpeg command started",
+	"FFmpeg command completed",
+	"Reading merged output",
+	"Merged output read"
+]);
+var pendingSentryBreadcrumbs = [];
+function recordSentryBreadcrumb(message) {
+	if (!sentryBreadcrumbMessageSet.has(message)) return;
+	pendingSentryBreadcrumbs.push({
+		category: "ffmpeg",
+		message,
+		timestamp: Date.now() / 1e3
+	});
+	if (pendingSentryBreadcrumbs.length > 20) pendingSentryBreadcrumbs.shift();
+}
+function takeSentryBreadcrumbs() {
+	return pendingSentryBreadcrumbs.splice(0, pendingSentryBreadcrumbs.length);
+}
 var MAX_NAME_LENGTH = 100;
 var MAX_MESSAGE_LENGTH = 2e3;
 var MAX_STACK_LENGTH = 12e3;
@@ -4492,11 +4521,13 @@ function serializeSentryError(error) {
 	};
 }
 function createSentryErrorMessage(error, source, module) {
+	const breadcrumbs = source === "content-script" ? takeSentryBreadcrumbs() : [];
 	return {
 		type: SENTRY_ERROR_MESSAGE_TYPE,
 		source,
 		...module && MODULE_PATTERN.test(module) ? { module } : {},
-		error: serializeSentryError(error)
+		error: serializeSentryError(error),
+		...breadcrumbs.length > 0 ? { breadcrumbs } : {}
 	};
 }
 var UBLOCK_PREVENT_FETCH_FRAME = /chrome-extension:\/\/[^/\s]+\/rulesets\/scripting\/scriptlet\/ublock-filters\.prevent-fetch\.js/i;
@@ -4779,17 +4810,27 @@ async function getFFmpeg(baseUrl) {
 * Merge audio and video using FFmpeg, return the merged data buffer.
 */
 async function mergeAudioVideo(baseUrl, audio, video) {
+	recordSentryBreadcrumb("FFmpeg merge started");
 	logInfo("ffmpeg", "mergeAudioVideo: starting merge");
 	const ffmpeg = await getFFmpeg(baseUrl);
+	recordSentryBreadcrumb("FFmpeg ready");
 	const ts = `${Date.now()}${Math.random()}`;
 	const audioFile = `${ts}_audio.mp4`;
 	const videoFile = `${ts}_video.mp4`;
 	const mergedFile = `${ts}_merged.mp4`;
 	logInfo("ffmpeg", `writing audio file (${audioFile})`);
-	await ffmpeg.writeFile(audioFile, await toUint8Array(audio));
+	recordSentryBreadcrumb("Reading audio data");
+	const audioData = await toUint8Array(audio);
+	recordSentryBreadcrumb("Audio data read");
+	await ffmpeg.writeFile(audioFile, audioData);
 	logInfo("ffmpeg", `writing video file (${videoFile})`);
-	await ffmpeg.writeFile(videoFile, await toUint8Array(video));
+	recordSentryBreadcrumb("Reading video data");
+	const videoData = await toUint8Array(video);
+	recordSentryBreadcrumb("Video data read");
+	await ffmpeg.writeFile(videoFile, videoData);
+	recordSentryBreadcrumb("FFmpeg inputs written");
 	logInfo("ffmpeg", "executing ffmpeg merge command");
+	recordSentryBreadcrumb("FFmpeg command started");
 	await ffmpeg.exec([
 		"-i",
 		videoFile,
@@ -4801,8 +4842,11 @@ async function mergeAudioVideo(baseUrl, audio, video) {
 		"copy",
 		mergedFile
 	]);
+	recordSentryBreadcrumb("FFmpeg command completed");
 	logInfo("ffmpeg", `ffmpeg merge complete, reading ${mergedFile}`);
+	recordSentryBreadcrumb("Reading merged output");
 	const data = await ffmpeg.readFile(mergedFile);
+	recordSentryBreadcrumb("Merged output read");
 	logInfo("ffmpeg", "merge result size", data.byteLength);
 	const cleanup = () => {
 		ffmpeg.deleteFile(audioFile).catch(() => {});
@@ -7461,15 +7505,14 @@ function createToolbarButton() {
 function findShareItem() {
 	return document.querySelector(".toolbar-left-item-wrap .video-share-wrap")?.closest(".toolbar-left-item-wrap") ?? null;
 }
-/** The button was dropped by a re-render, or is floating while a toolbar now exists. */
 function buttonNeedsRestore() {
-	if (!btnEl) return false;
-	if (!btnEl.isConnected) return true;
+	if (!document.body) return false;
+	if (!btnEl?.isConnected) return true;
 	return placement === "top-end" && findShareItem() !== null;
 }
 function restoreButton() {
 	restoreQueued = false;
-	if (!buttonNeedsRestore()) return;
+	if (!observer || !buttonNeedsRestore()) return;
 	logInfo(MODULE$3, "download button missing or misplaced, restoring");
 	ensureButton();
 }
@@ -7484,14 +7527,15 @@ function watchButton() {
 		restoreQueued = true;
 		schedule(restoreButton);
 	});
-	observer.observe(document.body, {
+	observer.observe(document, {
 		childList: true,
 		subtree: true
 	});
 }
 /** Inject the download button, or move it back into a re-rendered toolbar. */
 function ensureButton() {
-	if (btnEl && !buttonNeedsRestore()) return btnEl;
+	watchButton();
+	if (!buttonNeedsRestore()) return;
 	btnEl?.remove();
 	cleanupOldHost();
 	const shareItem = findShareItem();
@@ -7511,8 +7555,6 @@ function ensureButton() {
 	const popupController = controller();
 	updateButtonLabel();
 	if (popupController.isOpen()) popupController.open(btnEl, placement);
-	watchButton();
-	return btnEl;
 }
 /**
 * Show or update the download info. `loading` clears the current info so an
@@ -8793,6 +8835,13 @@ async function fetchBangumiPlayUrl(epId, cid, quality = 120) {
 	};
 }
 //#endregion
+//#region src/lib/video-page.ts
+function parseVideoPageData(data) {
+	const state = data;
+	const result = VideoPageDataSchema.safeParse(state?.videoData);
+	return result.success ? result.data : null;
+}
+//#endregion
 //#region src/content-script/main.ts
 var MODULE = "main";
 window.addEventListener("error", (event) => {
@@ -9121,40 +9170,38 @@ async function processBangumiPage(videoInfo) {
 		});
 		return;
 	}
-	let episodes = [];
-	let episodeInfo = null;
-	let mediaTitle = "";
+	let epId = videoInfo?.ep_id;
+	let cid = videoInfo?.cid;
+	let mediaTitle;
+	let episodeTitle;
+	let longTitle;
 	if (isNext2025) {
-		episodeInfo = state.data.result.supplement.ogv_episode_info;
 		mediaTitle = document.title.split("-")?.[0]?.trim() ?? "";
-		logInfo(MODULE, "next2025 episode info", {
-			episodeId: episodeInfo?.episode_id,
-			mediaTitle
-		});
+		const parsed = BangumiHydrateDataSchema.safeParse(state.data);
+		if (parsed.success) {
+			const { arc, supplement } = parsed.data.result;
+			const episode = supplement.ogv_episode_info;
+			epId = episode.episode_id;
+			cid = arc.cid;
+			episodeTitle = episode.index_title ?? "";
+			longTitle = episode.long_title ?? "";
+		}
 	} else {
-		const data = state.data;
-		episodes = data.seasonInfo.mediaInfo.episodes;
-		mediaTitle = data.seasonInfo.mediaInfo.title;
+		const { title, episodes } = state.data.seasonInfo.mediaInfo;
+		const episode = episodes.find((ep) => epId === ep.ep_id);
+		mediaTitle = title;
+		episodeTitle = episode?.titleFormat || episode?.title;
+		longTitle = episode?.long_title;
 		logInfo(MODULE, "next format season info", {
 			mediaTitle,
 			episodeCount: episodes.length
 		});
 	}
-	const epId = videoInfo?.ep_id ?? episodeInfo?.episode_id;
-	const currentEp = isNext2025 ? {
-		...episodeInfo,
-		titleFormat: episodeInfo.index_title,
-		long_title: episodeInfo.long_title
-	} : episodes.find((ep) => epId === ep.ep_id);
 	logInfo(MODULE, "bangumi episode", {
 		epId,
+		cid,
 		quality: QUALITY_LABELS[quality] ?? quality
 	});
-	let cid = videoInfo?.cid;
-	if (cid === void 0 && isNext2025) {
-		cid = state.data.result.arc.cid;
-		logInfo(MODULE, "cid from next2025 arc", { cid });
-	}
 	let result;
 	if (videoInfo && videoInfo.dash) {
 		logInfo(MODULE, "using intercepted XHR playurl data");
@@ -9183,7 +9230,7 @@ async function processBangumiPage(videoInfo) {
 		};
 	}
 	if (result.dash || result.durl) {
-		const title = isNext2025 ? `${mediaTitle}_${episodeInfo.index_title}_${episodeInfo.long_title}` : `${mediaTitle}_${currentEp?.titleFormat || currentEp?.title || ""}_${currentEp?.long_title || ""}`;
+		const title = `${mediaTitle}_${episodeTitle ?? ""}_${longTitle ?? ""}`;
 		logInfo(MODULE, "bangumi download info ready", {
 			title,
 			quality: result.qualityDescription
